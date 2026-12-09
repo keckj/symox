@@ -16,6 +16,23 @@ The [versioned API audit](sympy-parity-audit.md) records the traversal of all
 310 module paths, including constructor and public method signatures. Run its
 resumable driver rather than treating name coverage as behavioral evidence.
 
+## Real parametric even roots in solveset
+
+For a numerator affine in a single principal even root of a real affine
+expression, with finite real coefficients and certified nonzero inner slope,
+the real solver keeps the sign constraint and excluded poles. For example,
+after solving the Hellinger stationarity equation at positive reference mass,
+specializing the potential to −2 gives the empty set. SymPy 1.14 also loses
+the sign in this example. The degree-two and degree-four Cressie–Read tests
+check both sides of their thresholds and zero on open and closed domains.
+The generic affine-coefficient tests cover a vanishing coefficient and a
+pole cancelled between the sides of an equality.
+
+Nonlinear equations in the radical remain a gap. For example, on the real
+line, with a real parameter `b`, solving `sqrt(x)/(x-4) - b` before setting
+`b=0` can miss the solution zero. These tests do not establish completeness
+for general radical equations.
+
 ## Acceptance criteria
 
 For each advertised operation, compare accepted domains and options, the meaning

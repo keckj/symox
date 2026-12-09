@@ -2551,6 +2551,10 @@ def solveset(f, symbol=None, domain=Complexes):
         from .solvers._solveset_steps import negative_base_guard
         result = negative_base_guard(f, sympify(symbol), _wrap_set(_unwrap(domain)), result)
     if isinstance(result, ConditionSet) and symbol is not None:
+        # A parameter-only condition guards an already computed solution set.
+        # Solving again on its base_set would discard that condition.
+        if not result.condition.has(sympify(symbol)):
+            return result
         alt = _solveset_abs_piecewise(f, sympify(symbol), result)
         if alt is not None:
             return alt

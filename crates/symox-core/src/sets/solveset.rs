@@ -1041,8 +1041,76 @@ fn solve_trig_exponential(num: &Expr, den: &Expr, x: &Expr, domain: &Expr, conte
     solve_exponential_poly(&n2, &d2, x, domain, context, false, !hyperbolic)
 }
 
+/// Invert a single principal even root of a real affine expression. Clearing
+/// the radical first would make its negative right-hand side a spurious root.
+fn parametric_even_root(original: &Expr, num: &Expr, den: &Expr, x: &Expr, domain: &Expr) -> Option<Expr> {
+    use crate::assumptions::{is_finite, is_real, is_zero};
+    use crate::relational::{eq, ge, ne};
+    use num_integer::Integer;
+
+    if !num.is_add() || crate::traverse::free_symbols(num).iter().all(|s| s == x) {
+        return None;
+    }
+    let mut radical = None;
+    crate::traverse::any_node(num, &mut |node| {
+        if let Kind::Pow(base, exponent) = node.kind() {
+            if let Some((n, d)) = exponent.as_number().and_then(|v| v.numer_denom()) {
+                if n == 1.into() && d.is_even() && has(base, x) {
+                    let degree = Expr::num(crate::number::Number::from_bigint(d));
+                    radical = Some((node.clone(), base.clone(), degree));
+                    return true;
+                }
+            }
+        }
+        false
+    });
+    let (radical, base, degree) = radical?;
+    let (slope, shift) = linear(&base, x)?;
+    if has(&shift, x) || is_real(&slope) != Some(true)
+        || is_zero(&slope) != Some(false) || is_real(&shift) != Some(true)
+    {
+        return None;
+    }
+
+    // Treat exactly this root as a generator. Only accept A*root+B with
+    // real finite coefficients independent of x.
+    let t = Expr::dummy("root", crate::symbol::Assumptions::NONE);
+    let mut map = rustc_hash::FxHashMap::default();
+    map.insert(radical, t.clone());
+    let polynomial = crate::subs::xreplace(num, &map);
+    if has(&polynomial, x) { return None; }
+    let (a, b) = linear(&polynomial, &t)?;
+    if has(&b, &t) || [&a, &b].iter().any(|c| is_real(c) != Some(true) || is_finite(c) != Some(true)) {
+        return None;
+    }
+    let rhs = div(&neg(&b), &a);
+    let value = div(&sub(&crate::ops::pow(&rhs, &degree), &shift), &slope);
+    let nonzero = ne(&a, &Expr::zero());
+    // With A != 0, -A*B >= 0 is equivalent to -B/A >= 0 and
+    // remains well-defined when parameters are subsequently specialized.
+    let range = ge(&neg(&mul2(&a, &b)), &Expr::zero());
+    // Include poles lost when the two sides of an equality are subtracted.
+    let mut denominators = super::solveset_radical::denoms(original, x);
+    denominators.push(den.clone());
+    let defined = crate::logic::and(denominators.iter().map(|d| ne(d, &Expr::zero())).collect());
+    let guard = crate::logic::and(vec![nonzero, range, subs1(&defined, x, &value)]);
+    let regular = condition_set(x, &guard, &filter_domain(vec![value], domain));
+    if is_zero(&a) == Some(false) || is_zero(&b) == Some(false) {
+        return Some(regular);
+    }
+    // When A and B both vanish the numerator vanishes throughout the domain.
+    let degenerate = condition_set(x, &crate::logic::and(vec![
+        eq(&a, &Expr::zero()), eq(&b, &Expr::zero()), defined,
+    ]), domain);
+    Some(union(vec![regular, degenerate]))
+}
+
 /// Solutions of `f == 0` restricted to `domain`, as a set.
 fn solve_zero(f: &Expr, x: &Expr, domain: &Expr, context: &SolveContext) -> Option<Expr> {
+    solve_zero_original(f, f, x, domain, context)
+}
+
+fn solve_zero_original(f: &Expr, original: &Expr, x: &Expr, domain: &Expr, context: &SolveContext) -> Option<Expr> {
     let real = is_real_domain(domain);
     // product: union of the factors' solutions
     let (num, den) = crate::simplify::numer_denom(&crate::simplify::together(f));
@@ -1117,8 +1185,13 @@ fn solve_zero(f: &Expr, x: &Expr, domain: &Expr, context: &SolveContext) -> Opti
         };
         return Some(exclude_poles(r, &den, x, domain, context));
     }
-    // absolute values over the reals: split on the sign of the argument
     if real {
+        if let Some(r) = crate::assumptions::exact_queries(|| {
+            parametric_even_root(original, &num, &den, x, domain)
+        }) {
+            return Some(r);
+        }
+        // Absolute values over the reals: split on the sign of the argument.
         if let Some(r) = solve_abs(&num, x, domain, context) {
             return Some(exclude_poles(r, &den, x, domain, context));
         }
@@ -1303,10 +1376,15 @@ pub fn solveset(f: &Expr, x: &Expr, domain: &Expr) -> Result<Expr, String> {
 }
 
 fn solveset_with_context(f: &Expr, x: &Expr, domain: &Expr, context: &SolveContext) -> Result<Expr, String> {
-    match f.kind() {
+    let original = f;
+    let difference;
+    let f = match f.kind() {
         Kind::Bool(true) => return Ok(domain.clone()),
         Kind::Bool(false) => return Ok(empty_set()),
-        Kind::Rel(RelOp::Eq, a, b) => return solveset_with_context(&sub(a, b), x, domain, context),
+        Kind::Rel(RelOp::Eq, a, b) => {
+            difference = sub(a, b);
+            &difference
+        }
         Kind::Rel(RelOp::Ne, a, b) => {
             let s = solveset_with_context(&sub(a, b), x, domain, context)?;
             return Ok(complement(domain, &s));
@@ -1320,8 +1398,8 @@ fn solveset_with_context(f: &Expr, x: &Expr, domain: &Expr, context: &SolveConte
                 Err(_) => Ok(condition_set(x, f, domain)),
             };
         }
-        _ => {}
-    }
+        _ => f,
+    };
     if !x.is_symbol() {
         return Err(format!("{x} is not a symbol"));
     }
@@ -1338,7 +1416,7 @@ fn solveset_with_context(f: &Expr, x: &Expr, domain: &Expr, context: &SolveConte
     if super::solveset_steps::vanishes_identically(f) {
         return Ok(domain.clone());
     }
-    match solve_zero(f, x, domain, context) {
+    match solve_zero_original(f, original, x, domain, context) {
         Some(s) => Ok(s),
         None => Ok(condition_set(x, &crate::relational::eq(f, &Expr::zero()), domain)),
     }

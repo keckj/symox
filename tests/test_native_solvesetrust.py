@@ -101,3 +101,51 @@ def test_modular_intentional_corrections():
     # SymPy 1.14 uses the numerator of the base: 4*Naturals0, but
     # Mod((1/2)**4, 5) = 1/16
     assert str(solveset(Mod(Rational(1, 2)**x, 5) - 1, x, S.Integers)).startswith('ConditionSet(')
+
+
+@pytest.mark.parametrize('case, valid, invalid, edge, edge_mass', [
+    ('hellinger', 1, -2, -1, None),
+    ('cr2', 1, 4, 2, 0),
+    ('cr4', 2, 8, 4, 0),
+])
+def test_parametric_even_radicals_preserve_principal_branch(case, valid, invalid, edge, edge_mass):
+    a = Symbol('a', positive=True)
+    u = Symbol('u', positive=True)
+    p = Symbol('p', real=True)
+    if case == 'hellinger':
+        penalty = (sqrt(u) - sqrt(a))**2
+    else:
+        k = {'cr2': 2, 'cr4': 4}[case]
+        alpha = 1 + Rational(1, k)
+        penalty = a*((u/a)**alpha-alpha*u/a+alpha-1)/(alpha*(alpha-1))
+    equation = penalty.diff(u) + p
+    for domain in (Interval.open(0, S.Infinity), Interval(0, S.Infinity)):
+        roots = solveset(equation, u, domain)
+        assert roots.subs(p, invalid) == S.EmptySet
+        assert roots.subs(p, 0) == {a}
+        expected = S.One/4 if case != 'cr4' else S.One/16
+        for potential, mass in [(valid, expected), (invalid, None), (edge, edge_mass)]:
+            subs = {a: 1, p: potential}
+            want = S.EmptySet if mass is None or mass == 0 and domain.left_open else {mass}
+            assert roots.subs(subs) == want
+            assert solveset(equation.subs(subs), u, domain) == want
+
+
+def test_real_even_root_affine_generator_and_parameter_degeneracy():
+    a, b = Symbol('a', real=True), Symbol('b', real=True)
+    roots = solveset(a*sqrt(2*x+1)-b, x, S.Reals)
+    for coefficient, rhs, want in [
+        (2, 4, {Rational(3, 2)}), (-2, -4, {Rational(3, 2)}),
+        (-2, 4, S.EmptySet), (2, 0, {Rational(-1, 2)}),
+        (0, 0, S.Reals), (0, 1, S.EmptySet),
+    ]:
+        assert roots.subs({a: coefficient, b: rhs}) == want
+
+
+def test_parametric_even_root_excludes_pole_on_both_sides_of_equality():
+    b = Symbol('b', real=True)
+    pole = 1/(x-4)
+    roots = solveset(Eq(sqrt(x) + pole, b + pole), x, S.Reals)
+    assert roots.subs(b, 2) == S.EmptySet
+    assert roots.subs(b, -1) == S.EmptySet
+    assert roots.subs(b, 1) == {1}
